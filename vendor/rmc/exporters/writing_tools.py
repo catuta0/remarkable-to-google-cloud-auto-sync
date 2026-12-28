@@ -1,0 +1,249 @@
+"""
+Common code for writing tools.
+
+Code originally from https://github.com/lschwetlick/maxio through https://github.com/chemag/maxio
+"""
+
+import logging
+import math
+import sys
+
+from rmscene.scene_items import HARDCODED_COLORMAP, PenColor
+from rmscene.scene_items import Pen as PenType
+
+_logger = logging.getLogger(__name__)
+
+# color_id to RGB conversion
+# 1. we use "color_id" for a unique, proprietary ID for colors,
+#   (see scene_stream.py):
+RM_PALETTE = {
+    # Color code can be obtained from extraMetadata in the .content file
+    PenColor.BLACK: (0, 0, 0),
+    PenColor.GRAY: (144, 144, 144),
+    PenColor.WHITE: (255, 255, 255),
+    PenColor.YELLOW: (251, 247, 25),
+    PenColor.GREEN: (0, 255, 0),
+    PenColor.PINK: (255, 192, 203),
+    PenColor.BLUE: (78, 105, 201),
+    PenColor.RED: (179, 62, 57),
+    PenColor.GRAY_OVERLAP: (125, 125, 125),
+    # TODO: color mechanism is broken, as HIGHLIGHT is used for all the
+    # highlighter colors. It is better though to produce a highlight color
+    # than to make rmc crash.
+    # Note that similar single-color name issues happen for ballpoint pen and
+    # paintbrusher (though color works for fineliner, caligraphy pen, and
+    # marker).
+    PenColor.HIGHLIGHT: (247, 232, 81),
+    PenColor.GREEN_2: (161, 216, 125),
+    PenColor.CYAN: (139, 208, 229),
+    PenColor.MAGENTA: (183, 130, 205),
+    PenColor.YELLOW_2: (247, 232, 81),
+} | {v: k for k, v in HARDCODED_COLORMAP.items()}
+
+
+def clamp(value):
+    """
+    Clamp value between 0 and 1.
+    """
+    return min(max(value, 0), 1)
+
+
+class Pen:
+    def __init__(self, name, base_width, base_color_id):
+        self.base_width = base_width
+
+        color = RM_PALETTE.get(base_color_id, (0, 0, 0))
+        opacity = 1
+        if len(color) == 4:
+            *color, opacity = color
+            opacity = opacity / 255.0
+
+        self.base_color = color
+        self.base_opacity = opacity
+        self.name = name
+        self.segment_length = 1000
+
+        # initial stroke values
+        self.stroke_linecap = "round"
+        self.stroke_opacity = 1
+        self.stroke_width = base_width
+        self.stroke_color = base_color_id
+
+    # note that the units of the points have had their units converted
+    # in scene_stream.py
+    # speed = d.read_float32() * 4
+    # ---> replace speed with speed / 4 [input]
+    # direction = 255 * d.read_float32() / (math.pi * 2)
+    # ---> replace tilt with direction_to_tilt() [input]
+    @classmethod
+    def direction_to_tilt(cls, direction):
+        return direction * (math.pi * 2) / 255
+
+    # width = int(round(d.read_float32() * 4))
+    # ---> replace width with width / 4 [input]
+    # ---> replace width with 4 * width [output]
+    # pressure = d.read_float32() * 255
+    # ---> replace pressure with pressure / 255 [input]
+
+    def get_segment_width(self, speed, direction, width, pressure, last_width):
+        return self.base_width
+
+    def get_segment_color(self, speed, direction, width, pressure, last_width):
+        return "rgb" + str(tuple(self.base_color))
+
+    def get_segment_opacity(self, speed, direction, width, pressure, last_width):
+        return self.base_opacity
+
+    @classmethod
+    def create(cls, pen_nr, color_id, width):
+        # Brush
+        if pen_nr in (PenType.PAINTBRUSH_1, PenType.PAINTBRUSH_2):
+            return Brush(width, color_id)
+        # Calligraphy (spelling mistake in rmscene will eventually be fixed)
+        elif pen_nr == PenType.CALIGRAPHY:
+            return Calligraphy(width, color_id)
+        # Marker
+        elif pen_nr in (PenType.MARKER_1, PenType.MARKER_2):
+            return Marker(width, color_id)
+        # BallPoint
+        elif pen_nr in (PenType.BALLPOINT_1, PenType.BALLPOINT_2):
+            return Ballpoint(width, color_id)
+        # Fineliner
+        elif pen_nr in (PenType.FINELINER_1, PenType.FINELINER_2):
+            return Fineliner(width, color_id)
+        # Pencil
+        elif pen_nr in (PenType.PENCIL_1, PenType.PENCIL_2):
+            return Pencil(width, color_id)
+        # Mechanical Pencil
+        elif pen_nr in (PenType.MECHANICAL_PENCIL_1, PenType.MECHANICAL_PENCIL_2):
+            return MechanicalPencil(width, color_id)
+        # Highlighter
+        elif pen_nr in (PenType.HIGHLIGHTER_1, PenType.HIGHLIGHTER_2):
+            width = 25
+            return Highlighter(width, color_id)
+        elif pen_nr == PenType.SHADER:
+            # TODO: check if this is correct
+            width = 12
+            return Shader(width, color_id)
+        # Erase area
+        elif pen_nr == PenType.ERASER_AREA:
+            return EraseArea(width, color_id)
+        # Eraser
+        elif pen_nr == PenType.ERASER:
+            color_id = 2
+            return Eraser(width, color_id)
+        raise Exception(f"Unknown pen_nr: {pen_nr}")
+
+
+class Fineliner(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Fineliner", base_width * 1.8, base_color_id)
+
+
+class Ballpoint(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Ballpoint", base_width, base_color_id)
+        self.segment_length = 5
+
+    def get_segment_width(self, speed, direction, width, pressure, last_width):
+        segment_width = (0.5 + pressure / 255) + (width / 4) - 0.5 * ((speed / 4) / 50)
+        return segment_width
+
+
+class Marker(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Marker", base_width, base_color_id)
+        self.segment_length = 3
+
+    def get_segment_width(self, speed, direction, width, pressure, last_width):
+        segment_width = 0.9 * (
+            (width / 4) - 0.4 * self.direction_to_tilt(direction)
+        ) + (0.1 * last_width)
+        return segment_width
+
+
+class Pencil(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Pencil", base_width, base_color_id)
+        self.segment_length = 2
+
+    def get_segment_width(self, speed, direction, width, pressure, last_width):
+        segment_width = 0.7 * (
+            (((0.8 * self.base_width) + (0.5 * pressure / 255)) * (width / 4))
+            - (0.25 * self.direction_to_tilt(direction) ** 1.8)
+            - (0.6 * (speed / 4) / 50)
+        )
+        # segment_width = 1.3*(((self.base_width * 0.4) * pressure) - 0.5 * ((self.direction_to_tilt(direction) ** 0.5)) + (0.5 * last_width))
+        max_width = self.base_width * 10
+        segment_width = segment_width if segment_width < max_width else max_width
+        return segment_width
+
+    def get_segment_opacity(self, speed, direction, width, pressure, last_width):
+        segment_opacity = (0.1 * -((speed / 4) / 35)) + (1 * pressure / 255)
+        segment_opacity = clamp(segment_opacity) - 0.1
+        return segment_opacity
+
+
+class MechanicalPencil(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Mechanical Pencil", base_width**2, base_color_id)
+        self.base_opacity = 0.7
+
+
+class Brush(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Brush", base_width, base_color_id)
+        self.segment_length = 2
+        self.stroke_linecap = "round"
+        self.opacity = 1
+
+    def get_segment_width(self, speed, direction, width, pressure, last_width):
+        segment_width = 0.7 * (
+            ((1 + (1.4 * pressure / 255)) * (width / 4))
+            - (0.5 * self.direction_to_tilt(direction))
+            - ((speed / 4) / 50)
+        )  # + (0.2 * last_width)
+        return segment_width
+
+
+class Highlighter(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Highlighter", base_width, base_color_id)
+        self.stroke_linecap = "square"
+        self.base_opacity = 0.3
+        self.stroke_opacity = 0.3
+
+
+class Shader(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Shader", base_width, base_color_id)
+        self.stroke_linecap = "round"
+        # self.base_opacity = 0.1
+        # self.stroke_opacity = 0.2
+        self.name = "Shader"
+
+
+class Eraser(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Eraser", base_width * 2, base_color_id)
+        self.stroke_linecap = "square"
+
+
+class EraseArea(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Erase Area", base_width, base_color_id)
+        self.stroke_linecap = "square"
+        self.base_opacity = 0
+
+
+class Calligraphy(Pen):
+    def __init__(self, base_width, base_color_id):
+        super().__init__("Calligraphy", base_width, base_color_id)
+        self.segment_length = 2
+
+    def get_segment_width(self, speed, direction, width, pressure, last_width):
+        segment_width = 0.9 * (
+            ((1 + pressure / 255) * (width / 4))
+            - 0.3 * self.direction_to_tilt(direction)
+        ) + (0.1 * last_width)
+        return segment_width

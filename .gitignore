@@ -1,0 +1,20 @@
+# secrets and per-machine state
+rmapi.conf
+state.json
+empty_docs.json
+render_version
+.lock
+# downloaded documents and tools
+cloud_raw/
+bin/
+venv/
+venv-cloud/
+# logs and caches
+*.log
+*.log.1
+launchd.out
+launchd.err
+__pycache__/
+*.pyc
+preview*.png
+preview*.jpg

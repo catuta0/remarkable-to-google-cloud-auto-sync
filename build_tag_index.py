@@ -1,0 +1,119 @@
+#!/Users/rod/.remarkable-sync/venv/bin/python
+"""Índice global de [[tags]] entre todos os PDFs do reMarkable, em Markdown para o Obsidian.
+
+Uso: build_tag_index.py <pasta dos PDFs> <raiz do vault Obsidian>
+
+Gera, dentro da pasta dos PDFs:
+  _Índice de tags.md      todas as tags, com links para cada menção: [[caminho.pdf#page=N|...]]
+  tags/<tag>.md           uma nota por tag (para [[tag]] nas tuas notas resolver diretamente)
+A 1.ª menção de cada tag (caderno mais antigo, página mais baixa) é a âncora, marcada com ★.
+"""
+import os, re, sys, time, unicodedata
+import fitz
+
+PDF_ROOT = os.path.abspath(sys.argv[1])
+VAULT = os.path.abspath(sys.argv[2])
+INDEX_NAME = "_Índice de tags.md"
+TAGS_DIR = os.path.join(PDF_ROOT, "tags")
+BANNER = "<!-- gerado automaticamente por remarkable-sync; edições serão substituídas -->"
+TAG_RE = re.compile(r"\[\[([^\[\]\n]{1,100}?)\]\]")
+SKIP_DIRS = {"_apagados no tablet", "tags", ".obsidian"}
+
+
+def scan():
+    mentions = {}   # tag -> list of (mtime, vault_rel, caderno, page)
+    files = 0
+    for dp, dn, fn in os.walk(PDF_ROOT):
+        dn[:] = [d for d in dn if d not in SKIP_DIRS]
+        for f in sorted(fn):
+            if not f.lower().endswith(".pdf"):
+                continue
+            p = os.path.join(dp, f)
+            try:
+                doc = fitz.open(p)
+            except Exception:
+                continue
+            files += 1
+            mtime = os.path.getmtime(p)
+            rel = os.path.relpath(p, VAULT).replace(os.sep, "/")
+            caderno = os.path.splitext(f)[0]
+            for i, page in enumerate(doc):
+                for m in TAG_RE.findall(page.get_text()):
+                    tag = " ".join(m.split())
+                    if tag:
+                        mentions.setdefault(tag, []).append((mtime, rel, caderno, i + 1))
+            doc.close()
+    return mentions, files
+
+
+def safe_filename(tag):
+    s = re.sub(r'[\x00-\x1f\x7f"*/:<>?\\|#^\[\]]', "-", tag).strip(" .")
+    return (s or "tag")[:120]
+
+
+def sort_key(tag):
+    return unicodedata.normalize("NFKD", tag).encode("ascii", "ignore").decode().lower()
+
+
+def link(rel, page, label):
+    return f"[[{rel}#page={page}|{label}]]"
+
+
+def render_tag_block(tag, occ):
+    occ = sorted(occ, key=lambda o: (o[0], o[1], o[3]))   # caderno mais antigo primeiro, depois página
+    lines = []
+    anchor = occ[0]
+    lines.append(f"★ Âncora: {link(anchor[1], anchor[3], f'{anchor[2]}, pág. {anchor[3]}')}")
+    by_file = {}
+    for mt, rel, cad, pg in occ:
+        by_file.setdefault((mt, rel, cad), []).append(pg)
+    for (mt, rel, cad), pages in sorted(by_file.items()):
+        pages = sorted(set(pages))
+        pl = ", ".join(link(rel, pg, str(pg)) for pg in pages)
+        lines.append(f"- **{cad}** — pág. {pl}")
+    return lines
+
+
+def main():
+    mentions, files = scan()
+    tags = sorted(mentions, key=sort_key)
+    now = time.strftime("%Y-%m-%d %H:%M")
+
+    # nota índice
+    out = [BANNER, "", "# Índice de tags do reMarkable", "",
+           f"Atualizado {now} · {len(tags)} tags · {sum(len(v) for v in mentions.values())} menções em {files} PDFs.",
+           "Clica numa página para abrir o PDF nesse sítio. ★ = âncora (1.ª menção).", ""]
+    for tag in tags:
+        out.append(f"## {tag}")
+        out.append(f"Nota: [[tags/{safe_filename(tag)}|{tag}]]")
+        out += render_tag_block(tag, mentions[tag])
+        out.append("")
+    with open(os.path.join(PDF_ROOT, INDEX_NAME), "w", encoding="utf-8") as f:
+        f.write("\n".join(out))
+
+    # uma nota por tag
+    os.makedirs(TAGS_DIR, exist_ok=True)
+    wanted = set()
+    for tag in tags:
+        name = safe_filename(tag) + ".md"
+        wanted.add(name)
+        body = [BANNER, "", f"# {tag}", "",
+                f"{len(mentions[tag])} menções · atualizado {now}", ""] + render_tag_block(tag, mentions[tag]) + [
+                "", f"Índice completo: [[{os.path.relpath(os.path.join(PDF_ROOT, INDEX_NAME), VAULT).replace(os.sep, '/')[:-3]}|_Índice de tags]]"]
+        with open(os.path.join(TAGS_DIR, name), "w", encoding="utf-8") as f:
+            f.write("\n".join(body))
+    # remover notas geradas de tags que já não existem (só as que têm o banner)
+    for f in os.listdir(TAGS_DIR):
+        p = os.path.join(TAGS_DIR, f)
+        if f.endswith(".md") and f not in wanted:
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    if fh.readline().strip() == BANNER:
+                        os.remove(p)
+            except OSError:
+                pass
+    print(f"índice: {len(tags)} tags, {sum(len(v) for v in mentions.values())} menções, {files} PDFs lidos")
+
+
+if __name__ == "__main__":
+    main()
