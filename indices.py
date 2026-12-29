@@ -229,7 +229,8 @@ def to_source(rel, page, y):
 
 
 def first_stroke_below(rel, pid, y):
-    """Id of the first stroke at or below y on that page (None for PDF-backed pages)."""
+    """Id of the first stroke starting within 60 pt below y on that page (None if there is
+    none, e.g. typed text or a PDF-backed page: the label then keeps the saved height)."""
     import zipfile
     sys.path.insert(0, str(HERE))
     import render_notebook_page as rnp
@@ -244,7 +245,7 @@ def first_stroke_below(rel, pid, y):
             if name is None:
                 return None
             _, tops = rnp.render_svg(z.read(name))
-            below = [(t, k) for k, t in tops.items() if y - 2 <= t <= y + 400]
+            below = [(t, k) for k, t in tops.items() if y - 2 <= t <= y + 60]
             return min(below)[1] if below else None
     return None
 
