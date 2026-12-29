@@ -23,30 +23,40 @@ SKIP_DIRS = {"_apagados no tablet", "tags", ".obsidian"}
 def scan():
     mentions = {}   # tag -> list of (mtime, vault_rel, caderno, page)
     files = 0
-    for dp, dn, fn in os.walk(PDF_ROOT):
-        dn[:] = [d for d in dn if d not in SKIP_DIRS]
-        for f in sorted(fn):
-            if not f.lower().endswith(".pdf"):
-                continue
-            p = os.path.join(dp, f)
-            try:
-                doc = fitz.open(p)
-            except Exception:
-                continue
-            files += 1
-            mtime = os.path.getmtime(p)
-            rel = os.path.relpath(p, VAULT).replace(os.sep, "/")
-            caderno = os.path.splitext(f)[0]
-            for i, page in enumerate(doc):
-                text = page.get_text()
-                if text.lstrip().startswith(("Índice do caderno", "Ligações exteriores")):
-                    continue  # generated index pages (indices.py), the labels in the notes count
-                for m in TAG_RE.findall(text):
-                    tag = " ".join(m.split())
-                    if tag:
-                        mentions.setdefault(tag, []).append((mtime, rel, caderno, i + 1))
-            doc.close()
+    for p in pdf_paths():
+        f = os.path.basename(p)
+        try:
+            doc = fitz.open(p)
+        except Exception:
+            continue
+        files += 1
+        mtime = os.path.getmtime(p)
+        rel = os.path.relpath(p, VAULT).replace(os.sep, "/")
+        caderno = os.path.splitext(f)[0]
+        for i, page in enumerate(doc):
+            text = page.get_text()
+            if text.lstrip().startswith(("Índice do caderno", "Ligações exteriores")):
+                continue  # generated index pages (indices.py), the labels in the notes count
+            for m in TAG_RE.findall(text):
+                tag = " ".join(m.split())
+                if tag:
+                    mentions.setdefault(tag, []).append((mtime, rel, caderno, i + 1))
+        doc.close()
     return mentions, files
+
+
+def pdf_paths():
+    """The rendered PDFs, found from the local cloud_raw copies: under launchd the
+    Google Drive folder cannot be listed, only opened by path."""
+    raw = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud_raw")
+    for dp, dn, fn in os.walk(raw):
+        for f in sorted(fn):
+            if f.endswith(".rmdoc"):
+                stem = f[:-6]
+                name = stem if stem.lower().endswith(".pdf") else stem + ".pdf"
+                p = os.path.join(PDF_ROOT, os.path.relpath(dp, raw), name)
+                if os.path.exists(p):
+                    yield os.path.normpath(p)
 
 
 def safe_filename(tag):
