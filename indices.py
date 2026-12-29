@@ -2,11 +2,13 @@
 """Per-notebook topic indices, kept outside the rendered PDFs so re-renders never lose them.
 
 indices/<pdf path>.json holds the entries (written by `indices.py add`):
-  {"topics":   [{"title": T, "page": PAGE_ID, "y": Y}],
-   "external": [{"title": T, "page": PAGE_ID, "y": Y, "target": PDF_PATH, "label": NAME}]}
-PAGE_ID is the reMarkable page id, Y the height in points on that page as rendered
-without indices. After every render, apply() cuts each page at a blank horizontal line
-near Y, inserts a strip with a "[[title]]" label, adds an index page at the front and,
+  {"topics":   [{"title": T, "page": PAGE_ID, "stroke": STROKE_ID, "y": Y}],
+   "external": [{..., "target": PDF_PATH, "label": NAME}]}
+PAGE_ID is the reMarkable page id, STROKE_ID the first handwriting stroke of the topic
+(so the label follows it when typed text above pushes it down) and Y the height in points
+on that page as rendered without indices, used when there is no such stroke any more.
+After every render, apply() cuts each page at the blank horizontal line closest above
+the topic, inserts a strip with a "[[title]]" label, adds an index page at the front and,
 if needed, an "external links" page at the end, all cross-linked. The layout of the
 annotated PDF is saved to indices/<pdf path>.meta.json so `add` can take positions
 read off the annotated PDF.
@@ -95,10 +97,12 @@ def _cut_near(page, y, fitz):
         d = (y - c) if c <= y else 3 * (c - y)  # prefer lines above the anchor
         if d <= 400 and (best is None or d < best[0]):
             best = (d, c)
+    if best is None:
+        print(f"index: no blank line near y={y:.0f}, the label cuts through the writing")
     return best[1] if best else y
 
 
-def apply(doc, pids, rel, fitz):
+def apply(doc, pids, rel, fitz, tops=None):
     """Return a new annotated document (or `doc` unchanged if there are no entries)."""
     data = load(rel)
     _, meta_path = paths(rel)
@@ -111,8 +115,16 @@ def apply(doc, pids, rel, fitz):
     items = {}  # source page index -> list of (y, kind, entry)
     for kind in ("topics", "external"):
         for e in data[kind]:
-            if e["page"] in pos:
-                items.setdefault(pos[e["page"]], []).append((e["y"], kind, e))
+            if e["page"] not in pos:
+                print(f"index: page of [[{e['title']}]] not in {rel} any more")
+                continue
+            y = e["y"]
+            if e.get("stroke"):
+                y = (tops or {}).get(e["page"], {}).get(e["stroke"])
+                if y is None:
+                    print(f"index: first stroke of [[{e['title']}]] in {rel} is gone, using the saved height")
+                    y = e["y"]
+            items.setdefault(pos[e["page"]], []).append((y, kind, e))
     has_index = bool(data["topics"])
     has_ext = bool(data["external"])
     shift = 1 if has_index else 0
@@ -216,6 +228,27 @@ def to_source(rel, page, y):
     return p["pid"], y - off
 
 
+def first_stroke_below(rel, pid, y):
+    """Id of the first stroke at or below y on that page (None for PDF-backed pages)."""
+    import zipfile
+    sys.path.insert(0, str(HERE))
+    import render_notebook_page as rnp
+    stem = Path(rel).name[:-4]
+    raw = HERE / "cloud_raw" / Path(rel).parent
+    for cand in (raw / (stem + ".rmdoc"), raw / (stem + ".pdf.rmdoc")):
+        if cand.exists():
+            z = zipfile.ZipFile(cand)
+            if any(n.endswith(".pdf") for n in z.namelist()):
+                return None
+            name = next((n for n in z.namelist() if n.endswith(f"/{pid}.rm")), None)
+            if name is None:
+                return None
+            _, tops = rnp.render_svg(z.read(name))
+            below = [(t, k) for k, t in tops.items() if y - 2 <= t <= y + 400]
+            return min(below)[1] if below else None
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["list", "add", "rm"])
@@ -245,6 +278,9 @@ def main():
         else:
             pid, y = to_source(a.pdf, a.page, a.y)
         e = {"title": a.title, "page": pid, "y": round(y, 1)}
+        stroke = first_stroke_below(a.pdf, pid, y)
+        if stroke:
+            e["stroke"] = stroke
         if a.target:
             e.update(target=a.target, label=a.label or Path(a.target).stem)
             data["external"].append(e)

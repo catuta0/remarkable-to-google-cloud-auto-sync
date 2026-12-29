@@ -77,6 +77,14 @@ def render_tag_block(tag, occ):
     return lines
 
 
+def write(path, text):
+    """Write via a new file and rename: overwriting in place is refused under launchd."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
 def main():
     mentions, files = scan()
     tags = sorted(mentions, key=sort_key)
@@ -91,8 +99,7 @@ def main():
         out.append(f"Nota: [[tags/{safe_filename(tag)}|{tag}]]")
         out += render_tag_block(tag, mentions[tag])
         out.append("")
-    with open(os.path.join(PDF_ROOT, INDEX_NAME), "w", encoding="utf-8") as f:
-        f.write("\n".join(out))
+    write(os.path.join(PDF_ROOT, INDEX_NAME), "\n".join(out))
 
     # uma nota por tag
     os.makedirs(TAGS_DIR, exist_ok=True)
@@ -103,8 +110,7 @@ def main():
         body = [BANNER, "", f"# {tag}", "",
                 f"{len(mentions[tag])} menções · atualizado {now}", ""] + render_tag_block(tag, mentions[tag]) + [
                 "", f"Índice completo: [[{os.path.relpath(os.path.join(PDF_ROOT, INDEX_NAME), VAULT).replace(os.sep, '/')[:-3]}|_Índice de tags]]"]
-        with open(os.path.join(TAGS_DIR, name), "w", encoding="utf-8") as f:
-            f.write("\n".join(body))
+        write(os.path.join(TAGS_DIR, name), "\n".join(body))
     # remover notas geradas de tags que já não existem (só as que têm o banner)
     for f in os.listdir(TAGS_DIR):
         p = os.path.join(TAGS_DIR, f)

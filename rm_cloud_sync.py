@@ -10,6 +10,7 @@ import re
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -78,12 +79,14 @@ S.build_anchor_pos = _build_anchor_pos
 
 def notebook_page_pdf(rm_bytes):
     """Render a notebook page with the vendored Scrybble rmc fork (text wrapping,
-    anchors) in a subprocess, so its rmscene/rmc never clash with the PyPI ones."""
-    r = subprocess.run([sys.executable, "-I", str(HERE / "render_notebook_page.py")],
-                       input=rm_bytes, capture_output=True, timeout=300)
-    if r.returncode != 0:
-        raise RuntimeError(r.stderr.decode(errors="replace")[-400:])
-    return fitz.open("pdf", r.stdout)
+    anchors) in a subprocess, so its rmscene/rmc never clash with the PyPI ones.
+    Returns the page and {stroke id: top y} for the topic indices."""
+    with tempfile.NamedTemporaryFile(suffix=".json") as tops:
+        r = subprocess.run([sys.executable, "-I", str(HERE / "render_notebook_page.py"), tops.name],
+                           input=rm_bytes, capture_output=True, timeout=300)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.decode(errors="replace")[-400:])
+        return fitz.open("pdf", r.stdout), json.loads(Path(tops.name).read_text() or "{}")
 
 
 def page_svg_pdf(rm_bytes, height_pt=None):
@@ -115,7 +118,7 @@ def render(rmdoc, out_pdf, rel):
     src_pdf = next((n for n in names if n.endswith(".pdf")), None)
     base = fitz.open(stream=z.read(src_pdf), filetype="pdf") if src_pdf else None
     out = fitz.open()
-    pids = []
+    pids, tops = [], {}
     for pid, redir in page_ids(content):
         pids.append(pid)
         rm_name = f"{doc_id}/{pid}.rm"
@@ -129,14 +132,15 @@ def render(rmdoc, out_pdf, rel):
                 page.show_pdf_page(r, ov, 0, overlay=True)
         elif has_rm:
             try:
-                out.insert_pdf(notebook_page_pdf(z.read(rm_name)))
+                page_pdf, tops[pid] = notebook_page_pdf(z.read(rm_name))
+                out.insert_pdf(page_pdf)
             except Exception:
                 out.insert_pdf(page_svg_pdf(z.read(rm_name)))  # fallback: PyPI rmc
         else:
             out.new_page(width=S.PAGE_WIDTH_PT, height=S.PAGE_HEIGHT_PT)
     if len(out) == 0:
         return False
-    out = indices.apply(out, pids, rel, fitz)
+    out = indices.apply(out, pids, rel, fitz, tops)
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_pdf.with_suffix(".tmp.pdf")
     out.save(tmp, garbage=3, deflate=True)
