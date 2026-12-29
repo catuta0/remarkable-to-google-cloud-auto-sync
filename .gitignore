@@ -18,3 +18,4 @@ __pycache__/
 *.pyc
 preview*.png
 preview*.jpg
+indices/

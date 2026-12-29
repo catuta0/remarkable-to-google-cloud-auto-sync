@@ -2,6 +2,7 @@
 """Wireless reMarkable sync: pull changed documents from the reMarkable cloud
 with rmapi, render handwriting to PDF (rmscene + PyMuPDF) and mirror the tablet
 folder structure into DEST. Usage: rm_cloud_sync.py DEST"""
+import importlib.util
 import io
 import json
 import logging
@@ -23,6 +24,10 @@ HERE = Path(__file__).resolve().parent
 RAW = HERE / "cloud_raw"
 RMAPI = HERE / "bin" / "rmapi"
 RENDER_VERSION = "3"  # bump to force re-rendering everything
+
+_spec = importlib.util.spec_from_file_location("indices", HERE / "indices.py")
+indices = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(indices)
 
 
 def log(msg):
@@ -101,7 +106,7 @@ def page_svg_pdf(rm_bytes, height_pt=None):
     return fitz.open("pdf", src.convert_to_pdf())
 
 
-def render(rmdoc, out_pdf):
+def render(rmdoc, out_pdf, rel):
     z = zipfile.ZipFile(rmdoc)
     names = z.namelist()
     content_name = next(n for n in names if n.endswith(".content"))
@@ -110,7 +115,9 @@ def render(rmdoc, out_pdf):
     src_pdf = next((n for n in names if n.endswith(".pdf")), None)
     base = fitz.open(stream=z.read(src_pdf), filetype="pdf") if src_pdf else None
     out = fitz.open()
+    pids = []
     for pid, redir in page_ids(content):
+        pids.append(pid)
         rm_name = f"{doc_id}/{pid}.rm"
         has_rm = rm_name in names
         if base is not None and redir is not None and 0 <= redir < len(base):
@@ -129,6 +136,7 @@ def render(rmdoc, out_pdf):
             out.new_page(width=S.PAGE_WIDTH_PT, height=S.PAGE_HEIGHT_PT)
     if len(out) == 0:
         return False
+    out = indices.apply(out, pids, rel, fitz)
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_pdf.with_suffix(".tmp.pdf")
     out.save(tmp, garbage=3, deflate=True)
@@ -150,12 +158,14 @@ def main(dest):
             continue
         name = rel.stem if rel.stem.lower().endswith(".pdf") else rel.stem + ".pdf"
         out = Path(dest) / rel.parent / name
-        if not force and out.exists() and out.stat().st_mtime >= f.stat().st_mtime:
+        key = (rel.parent / name).as_posix()
+        newest = max(f.stat().st_mtime, indices.mtime(key))
+        if not force and out.exists() and out.stat().st_mtime >= newest:
             continue
         if not force and empty.get(str(rel)) == f.stat().st_mtime:
             continue  # document without pages, unchanged since last time
         try:
-            if not render(f, out):
+            if not render(f, out, key):
                 empty[str(rel)] = f.stat().st_mtime
                 continue
             n_ok += 1

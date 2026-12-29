@@ -38,7 +38,10 @@ def scan():
             rel = os.path.relpath(p, VAULT).replace(os.sep, "/")
             caderno = os.path.splitext(f)[0]
             for i, page in enumerate(doc):
-                for m in TAG_RE.findall(page.get_text()):
+                text = page.get_text()
+                if text.lstrip().startswith(("Índice do caderno", "Ligações exteriores")):
+                    continue  # generated index pages (indices.py), the labels in the notes count
+                for m in TAG_RE.findall(text):
                     tag = " ".join(m.split())
                     if tag:
                         mentions.setdefault(tag, []).append((mtime, rel, caderno, i + 1))
